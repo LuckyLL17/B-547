@@ -11,6 +11,7 @@
 
 let stompClient = null;
 let username = null;
+let token = null;
 let isConnected = false;
 
 // DOM 元素
@@ -29,6 +30,7 @@ const charCurrentElement = document.querySelector('#char-current');
 
 // 配置
 const CONFIG = {
+    LOGIN_ENDPOINT: '/api/auth/login',
     WS_ENDPOINT: '/ws',
     MESSAGE_TOPIC: '/topic/public',
     SEND_MESSAGE_DEST: '/app/chat.sendMessage',
@@ -37,7 +39,8 @@ const CONFIG = {
     MAX_USERNAME_LENGTH: 50,
     RECONNECT_DELAY: 3000,
     TOAST_DURATION: 3000,
-    STORAGE_KEY: 'spchat_username'
+    STORAGE_KEY: 'spchat_username',
+    TOKEN_STORAGE_KEY: 'spchat_token'
 };
 
 // ========================================
@@ -70,38 +73,77 @@ document.addEventListener('DOMContentLoaded', function() {
 // 用户名处理
 // ========================================
 
-function handleUsernameSubmit(event) {
+async function handleUsernameSubmit(event) {
     event.preventDefault();
-    
+
     const inputUsername = usernameInput.value.trim();
-    
+
     // 验证用户名
     if (!inputUsername) {
         showToast('请输入用户名', 'error');
         return;
     }
-    
+
     if (inputUsername.length > CONFIG.MAX_USERNAME_LENGTH) {
         showToast(`用户名不能超过 ${CONFIG.MAX_USERNAME_LENGTH} 个字符`, 'error');
         return;
     }
-    
-    username = inputUsername;
-    currentUserElement.textContent = username;
-    
-    // 保存用户名到 localStorage（用于刷新后自动重连）
+
     try {
-        localStorage.setItem(CONFIG.STORAGE_KEY, username);
-    } catch (e) {
-        console.warn('无法保存用户名到 localStorage:', e);
+        // 先调用登录接口获取 Token
+        const loginResponse = await login(inputUsername);
+
+        if (!loginResponse.success) {
+            showToast(loginResponse.message || '登录失败', 'error');
+            return;
+        }
+
+        // 保存用户名和 Token
+        username = loginResponse.username || inputUsername;
+        token = loginResponse.token;
+        currentUserElement.textContent = username;
+
+        // 保存到 localStorage（用于刷新后自动重连）
+        try {
+            localStorage.setItem(CONFIG.STORAGE_KEY, username);
+            localStorage.setItem(CONFIG.TOKEN_STORAGE_KEY, token);
+        } catch (e) {
+            console.warn('无法保存到 localStorage:', e);
+        }
+
+        // 隐藏用户名页面，显示聊天页面
+        usernamePage.classList.add('hidden');
+        chatPage.classList.remove('hidden');
+
+        // 连接 WebSocket
+        connect();
+    } catch (error) {
+        console.error('登录失败:', error);
+        showToast('登录失败，请重试', 'error');
     }
-    
-    // 隐藏用户名页面，显示聊天页面
-    usernamePage.classList.add('hidden');
-    chatPage.classList.remove('hidden');
-    
-    // 连接 WebSocket
-    connect();
+}
+
+/**
+ * 调用登录接口获取 Token
+ *
+ * @param username 用户名
+ * @returns 登录响应
+ */
+async function login(username) {
+    try {
+        const response = await fetch(CONFIG.LOGIN_ENDPOINT, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({ username: username })
+        });
+
+        return await response.json();
+    } catch (error) {
+        console.error('调用登录接口失败:', error);
+        return { success: false, message: '网络错误' };
+    }
 }
 
 // ========================================
@@ -113,21 +155,35 @@ function connect() {
         console.warn('WebSocket 已连接');
         return;
     }
-    
+
+    if (!token) {
+        console.error('未获取到 Token，无法连接 WebSocket');
+        showToast('未登录，请先输入用户名', 'error');
+        return;
+    }
+
     console.log('正在连接到 WebSocket 服务器...');
     showConnecting(true);
-    
+
     try {
-        const socket = new SockJS(CONFIG.WS_ENDPOINT);
+        // 在 WebSocket URL 中添加 Token 参数（用于 SockJS 握手验证）
+        const wsUrl = `${CONFIG.WS_ENDPOINT}?token=${encodeURIComponent(token)}`;
+        const socket = new SockJS(wsUrl);
         stompClient = Stomp.over(socket);
-        
+
         // 禁用调试日志（生产环境）
         stompClient.debug = function(str) {
             console.log('[STOMP] ' + str);
         };
-        
+
+        // 在 STOMP CONNECT 帧中携带 Token
+        const headers = {
+            'Authorization': `Bearer ${token}`,
+            'token': token
+        };
+
         stompClient.connect(
-            {},
+            headers,
             onConnected,
             onError
         );
@@ -350,12 +406,16 @@ function handleLeave() {
         // 清空消息列表
         messageList.innerHTML = '';
         
-        // 清除保存的用户名
+        // 清除保存的用户名和 Token
         try {
             localStorage.removeItem(CONFIG.STORAGE_KEY);
+            localStorage.removeItem(CONFIG.TOKEN_STORAGE_KEY);
         } catch (e) {
-            console.warn('无法清除保存的用户名:', e);
+            console.warn('无法清除保存的数据:', e);
         }
+
+        // 重置状态
+        token = null;
         
         // 重置状态
         username = null;
@@ -393,22 +453,24 @@ function showToast(message, type = 'info') {
 function tryAutoReconnect() {
     try {
         const savedUsername = localStorage.getItem(CONFIG.STORAGE_KEY);
-        
-        if (savedUsername && savedUsername.trim()) {
-            console.log('检测到上次的用户名，自动重新连接...');
-            
-            // 恢复用户名
+        const savedToken = localStorage.getItem(CONFIG.TOKEN_STORAGE_KEY);
+
+        if (savedUsername && savedUsername.trim() && savedToken) {
+            console.log('检测到上次的用户名和 Token，自动重新连接...');
+
+            // 恢复用户名和 Token
             username = savedUsername;
+            token = savedToken;
             usernameInput.value = savedUsername;
             currentUserElement.textContent = savedUsername;
-            
+
             // 切换到聊天页面
             usernamePage.classList.add('hidden');
             chatPage.classList.remove('hidden');
-            
+
             // 连接 WebSocket
             connect();
-            
+
             showToast('欢迎回来！已自动重新连接', 'success');
         }
     } catch (e) {
