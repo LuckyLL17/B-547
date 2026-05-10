@@ -48,21 +48,27 @@ public class ChatController {
      * 客户端发送消息到 /app/chat.sendMessage
      * 服务端广播消息到 /topic/public
      *
-     * @param chatMessage 聊天消息
+     * @param chatMessage    聊天消息
+     * @param headerAccessor 消息头访问器
      * @return 处理后的消息
      */
     @MessageMapping("/chat.sendMessage")
     @SendTo("/topic/public")
-    public ChatMessage sendMessage(@Valid @Payload ChatMessage chatMessage) {
-        // 参数验证
-        validateMessage(chatMessage);
+    public ChatMessage sendMessage(@Valid @Payload ChatMessage chatMessage,
+                                   SimpMessageHeaderAccessor headerAccessor) {
+        // 从会话属性中获取用户名（由 JWT 拦截器设置）
+        String username = getAuthenticatedUsername(headerAccessor);
 
-        // 设置时间戳
+        // 参数验证
+        validateMessageContent(chatMessage);
+
+        // 强制使用已认证的用户名，防止伪造
+        chatMessage.setSender(username);
         chatMessage.setTimestamp(LocalDateTime.now());
         chatMessage.setType(MessageType.CHAT);
 
-        logger.info("收到聊天消息 - 发送者: {}, 内容: {}", 
-                    chatMessage.getSender(), 
+        logger.info("收到聊天消息 - 发送者: {}, 内容: {}",
+                    chatMessage.getSender(),
                     truncateContent(chatMessage.getContent()));
 
         return chatMessage;
@@ -73,7 +79,7 @@ public class ChatController {
      * 客户端发送加入请求到 /app/chat.addUser
      * 服务端广播加入消息到 /topic/public
      *
-     * @param chatMessage 包含用户名的消息
+     * @param chatMessage    包含用户名的消息
      * @param headerAccessor 消息头访问器
      * @return 加入消息
      */
@@ -81,12 +87,15 @@ public class ChatController {
     @SendTo("/topic/public")
     public ChatMessage addUser(@Valid @Payload ChatMessage chatMessage,
                                SimpMessageHeaderAccessor headerAccessor) {
-        // 验证用户名
-        String username = validateAndGetUsername(chatMessage);
+        // 从会话属性中获取用户名（由 JWT 拦截器设置）
+        String username = getAuthenticatedUsername(headerAccessor);
 
         // 在 WebSocket 会话中添加用户名
         Objects.requireNonNull(headerAccessor.getSessionAttributes())
                .put("username", username);
+
+        // 注册会话用户
+        eventListener.registerSessionUser(headerAccessor.getSessionId(), username);
 
         // 获取当前在线用户数
         int onlineCount = eventListener.getOnlineUserCount();
@@ -94,12 +103,56 @@ public class ChatController {
         // 创建加入消息
         ChatMessage joinMessage = ChatMessage.createJoinMessage(username, onlineCount);
 
-        logger.info("用户加入聊天室 - 用户名: {}, SessionId: {}, 在线人数: {}", 
-                    username, 
+        logger.info("用户加入聊天室 - 用户名: {}, SessionId: {}, 在线人数: {}",
+                    username,
                     headerAccessor.getSessionId(),
                     onlineCount);
 
         return joinMessage;
+    }
+
+    /**
+     * 从消息头中获取已认证的用户名
+     *
+     * @param headerAccessor 消息头访问器
+     * @return 已认证的用户名
+     */
+    private String getAuthenticatedUsername(SimpMessageHeaderAccessor headerAccessor) {
+        String username = null;
+
+        // 尝试从会话属性中获取用户名
+        if (headerAccessor.getSessionAttributes() != null) {
+            username = (String) headerAccessor.getSessionAttributes().get("username");
+        }
+
+        // 如果会话属性中没有，尝试从 User 对象中获取
+        if (username == null && headerAccessor.getUser() != null) {
+            username = headerAccessor.getUser().getName();
+        }
+
+        if (username == null) {
+            logger.warn("无法获取已认证的用户名 - SessionId: {}", headerAccessor.getSessionId());
+            throw new IllegalArgumentException("用户未认证");
+        }
+
+        return username;
+    }
+
+    /**
+     * 验证消息内容（不验证发送者，因为发送者由服务端设置）
+     */
+    private void validateMessageContent(ChatMessage message) {
+        if (message == null) {
+            throw new IllegalArgumentException("消息不能为空");
+        }
+
+        if (message.getContent() == null || message.getContent().trim().isEmpty()) {
+            throw new IllegalArgumentException("消息内容不能为空");
+        }
+
+        if (message.getContent().length() > maxMessageLength) {
+            throw new IllegalArgumentException("消息内容长度不能超过 " + maxMessageLength + " 个字符");
+        }
     }
 
     /**
