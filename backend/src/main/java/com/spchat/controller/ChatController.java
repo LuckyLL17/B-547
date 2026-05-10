@@ -44,25 +44,50 @@ public class ChatController {
     }
 
     /**
+     * 从 WebSocket 会话属性中获取已认证的用户名
+     * JWT 认证通过后，用户名由拦截器写入会话属性，客户端不可伪造
+     *
+     * @param headerAccessor 消息头访问器
+     * @return 已认证的用户名
+     * @throws IllegalArgumentException 如果会话中不存在认证用户信息
+     */
+    private String getAuthenticatedUsername(SimpMessageHeaderAccessor headerAccessor) {
+        if (headerAccessor.getSessionAttributes() != null) {
+            String authenticatedUser = (String) headerAccessor.getSessionAttributes().get("username");
+            if (authenticatedUser != null && !authenticatedUser.trim().isEmpty()) {
+                return authenticatedUser;
+            }
+        }
+        throw new IllegalArgumentException("未认证的用户，请先登录获取有效令牌");
+    }
+
+    /**
      * 处理发送消息请求
      * 客户端发送消息到 /app/chat.sendMessage
      * 服务端广播消息到 /topic/public
+     * 从 WebSocket 会话属性中获取已认证用户名，防止客户端伪造发送者
      *
      * @param chatMessage 聊天消息
+     * @param headerAccessor 消息头访问器
      * @return 处理后的消息
      */
     @MessageMapping("/chat.sendMessage")
     @SendTo("/topic/public")
-    public ChatMessage sendMessage(@Valid @Payload ChatMessage chatMessage) {
-        // 参数验证
-        validateMessage(chatMessage);
+    public ChatMessage sendMessage(@Valid @Payload ChatMessage chatMessage,
+                                   SimpMessageHeaderAccessor headerAccessor) {
+        // 从会话属性获取已认证的用户名，覆盖客户端传入的 sender（防止伪造）
+        String authenticatedSender = getAuthenticatedUsername(headerAccessor);
 
-        // 设置时间戳
+        // 验证消息内容
+        validateMessageContent(chatMessage);
+
+        // 使用已认证的用户名作为发送者
+        chatMessage.setSender(authenticatedSender);
         chatMessage.setTimestamp(LocalDateTime.now());
         chatMessage.setType(MessageType.CHAT);
 
         logger.info("收到聊天消息 - 发送者: {}, 内容: {}", 
-                    chatMessage.getSender(), 
+                    authenticatedSender, 
                     truncateContent(chatMessage.getContent()));
 
         return chatMessage;
@@ -72,6 +97,7 @@ public class ChatController {
      * 处理用户加入请求
      * 客户端发送加入请求到 /app/chat.addUser
      * 服务端广播加入消息到 /topic/public
+     * 从 WebSocket 会话属性中获取已认证用户名，防止冒充他人加入
      *
      * @param chatMessage 包含用户名的消息
      * @param headerAccessor 消息头访问器
@@ -81,21 +107,21 @@ public class ChatController {
     @SendTo("/topic/public")
     public ChatMessage addUser(@Valid @Payload ChatMessage chatMessage,
                                SimpMessageHeaderAccessor headerAccessor) {
-        // 验证用户名
-        String username = validateAndGetUsername(chatMessage);
+        // 从会话属性获取已认证的用户名，覆盖客户端传入的 sender（防止冒充）
+        String authenticatedUsername = getAuthenticatedUsername(headerAccessor);
 
         // 在 WebSocket 会话中添加用户名
         Objects.requireNonNull(headerAccessor.getSessionAttributes())
-               .put("username", username);
+               .put("username", authenticatedUsername);
 
         // 获取当前在线用户数
         int onlineCount = eventListener.getOnlineUserCount();
 
         // 创建加入消息
-        ChatMessage joinMessage = ChatMessage.createJoinMessage(username, onlineCount);
+        ChatMessage joinMessage = ChatMessage.createJoinMessage(authenticatedUsername, onlineCount);
 
         logger.info("用户加入聊天室 - 用户名: {}, SessionId: {}, 在线人数: {}", 
-                    username, 
+                    authenticatedUsername, 
                     headerAccessor.getSessionId(),
                     onlineCount);
 
@@ -103,19 +129,11 @@ public class ChatController {
     }
 
     /**
-     * 验证消息内容
+     * 验证消息内容（发送者由服务端从会话属性获取，客户端不可伪造）
      */
-    private void validateMessage(ChatMessage message) {
+    private void validateMessageContent(ChatMessage message) {
         if (message == null) {
             throw new IllegalArgumentException("消息不能为空");
-        }
-
-        if (message.getSender() == null || message.getSender().trim().isEmpty()) {
-            throw new IllegalArgumentException("发送者用户名不能为空");
-        }
-
-        if (message.getSender().length() > maxUsernameLength) {
-            throw new IllegalArgumentException("用户名长度不能超过 " + maxUsernameLength + " 个字符");
         }
 
         if (message.getContent() == null || message.getContent().trim().isEmpty()) {
@@ -125,23 +143,6 @@ public class ChatController {
         if (message.getContent().length() > maxMessageLength) {
             throw new IllegalArgumentException("消息内容长度不能超过 " + maxMessageLength + " 个字符");
         }
-    }
-
-    /**
-     * 验证并获取用户名
-     */
-    private String validateAndGetUsername(ChatMessage message) {
-        if (message == null || message.getSender() == null || message.getSender().trim().isEmpty()) {
-            throw new IllegalArgumentException("用户名不能为空");
-        }
-
-        String username = message.getSender().trim();
-
-        if (username.length() > maxUsernameLength) {
-            throw new IllegalArgumentException("用户名长度不能超过 " + maxUsernameLength + " 个字符");
-        }
-
-        return username;
     }
 
     /**

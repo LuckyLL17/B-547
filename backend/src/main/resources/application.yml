@@ -54,6 +54,10 @@ management:
 
 # 应用自定义配置
 app:
+  # JWT 令牌配置
+  jwt:
+    secret: ${JWT_SECRET:SpChatS3cur3JwtS3cr3tK3yF0rT0k3nS1gn1ng2024!@#}
+    expiration: ${JWT_EXPIRATION:86400000}  # 令牌有效期，默认 24 小时（毫秒）
   websocket:
     endpoint: /ws
     broker:
