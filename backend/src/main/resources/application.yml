@@ -1,0 +1,65 @@
+server:
+  port: ${SERVER_PORT:8080}
+  servlet:
+    context-path: /
+  compression:
+    enabled: true
+    mime-types: text/html,text/xml,text/plain,text/css,text/javascript,application/javascript,application/json
+
+spring:
+  application:
+    name: spchat-backend
+  
+  # WebSocket 配置
+  websocket:
+    max-session-idle-timeout: 300000  # 5 分钟
+    max-text-message-buffer-size: 65536  # 64KB
+    max-binary-message-buffer-size: 65536  # 64KB
+  
+  # Jackson 配置
+  jackson:
+    default-property-inclusion: non_null
+    serialization:
+      write-dates-as-timestamps: false
+      fail-on-empty-beans: false
+    deserialization:
+      fail-on-unknown-properties: false
+    time-zone: GMT+8
+    date-format: yyyy-MM-dd HH:mm:ss
+
+# 日志配置
+logging:
+  level:
+    root: INFO
+    com.spchat: ${LOGGING_LEVEL_COM_SPCHAT:DEBUG}
+    org.springframework.web: INFO
+    org.springframework.messaging: DEBUG
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{50} - %msg%n"
+    file: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{50} - %msg%n"
+
+# Actuator 配置
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+      base-path: /actuator
+  endpoint:
+    health:
+      show-details: when-authorized
+  health:
+    defaults:
+      enabled: true
+
+# 应用自定义配置
+app:
+  websocket:
+    endpoint: /ws
+    broker:
+      prefix: /topic
+      application-destination-prefix: /app
+    allowed-origins: "*"
+  chat:
+    max-message-length: 1000
+    max-username-length: 50

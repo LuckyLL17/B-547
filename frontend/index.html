@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="X-UA-Compatible" content="ie=edge">
+    <title>SPChat - 实时聊天室</title>
+    <link rel="stylesheet" href="/css/style.css">
+    <!-- SockJS 客户端库 -->
+    <script src="https://cdn.jsdelivr.net/npm/sockjs-client@1.6.1/dist/sockjs.min.js"></script>
+    <!-- STOMP 客户端库 -->
+    <script src="https://cdn.jsdelivr.net/npm/stompjs@2.3.3/lib/stomp.min.js"></script>
+</head>
+<body>
+    <!-- 用户名输入页面 -->
+    <div id="username-page" class="username-page">
+        <div class="username-container">
+            <div class="header">
+                <h1>🚀 SPChat 实时聊天室</h1>
+                <p class="subtitle">基于 Spring Boot + WebSocket 的实时通讯系统</p>
+            </div>
+            <form id="username-form" class="username-form">
+                <div class="form-group">
+                    <label for="username-input">请输入您的用户名</label>
+                    <input 
+                        type="text" 
+                        id="username-input" 
+                        placeholder="例如: 张三"
+                        maxlength="50"
+                        required
+                        autocomplete="off"
+                    >
+                    <span class="input-hint">1-50 个字符</span>
+                </div>
+                <button type="submit" class="btn btn-primary">进入聊天室</button>
+            </form>
+            <div class="features">
+                <div class="feature-item">
+                    <span class="icon">💬</span>
+                    <span>实时消息</span>
+                </div>
+                <div class="feature-item">
+                    <span class="icon">👥</span>
+                    <span>多人在线</span>
+                </div>
+                <div class="feature-item">
+                    <span class="icon">🔒</span>
+                    <span>安全稳定</span>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 聊天室页面 -->
+    <div id="chat-page" class="chat-page hidden">
+        <div class="chat-container">
+            <!-- 聊天室头部 -->
+            <div class="chat-header">
+                <div class="header-left">
+                    <h2>💬 SPChat 聊天室</h2>
+                    <span id="online-count" class="online-count">
+                        <span class="status-dot"></span>
+                        在线: <span id="user-count">0</span> 人
+                    </span>
+                </div>
+                <div class="header-right">
+                    <span id="current-user" class="current-user"></span>
+                    <button id="leave-btn" class="btn btn-secondary">离开</button>
+                </div>
+            </div>
+
+            <!-- 连接状态提示 -->
+            <div id="connecting" class="connecting">
+                <div class="spinner"></div>
+                <span>正在连接...</span>
+            </div>
+
+            <!-- 消息列表区域 -->
+            <div class="message-area">
+                <ul id="message-list" class="message-list">
+                    <!-- 消息将通过 JavaScript 动态添加 -->
+                </ul>
+            </div>
+
+            <!-- 消息输入区域 -->
+            <div class="message-input-area">
+                <form id="message-form" class="message-form">
+                    <div class="input-wrapper">
+                        <input 
+                            type="text" 
+                            id="message-input" 
+                            placeholder="输入消息..."
+                            maxlength="1000"
+                            autocomplete="off"
+                            disabled
+                        >
+                        <span class="char-count">
+                            <span id="char-current">0</span>/1000
+                        </span>
+                    </div>
+                    <button type="submit" class="btn btn-send" disabled>
+                        <span class="send-icon">📤</span>
+                        发送
+                    </button>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <!-- Toast 通知 -->
+    <div id="toast" class="toast"></div>
+
+    <!-- 主 JavaScript -->
+    <script src="/js/chat.js"></script>
+</body>
+</html>
