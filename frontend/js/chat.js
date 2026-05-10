@@ -1,6 +1,7 @@
 /**
  * SPChat 前端 JavaScript
  * 处理 WebSocket 连接、消息发送和接收
+ * 集成 JWT 令牌认证，保护通信安全
  */
 
 'use strict';
@@ -11,6 +12,7 @@
 
 let stompClient = null;
 let username = null;
+let authToken = null;
 let isConnected = false;
 
 // DOM 元素
@@ -30,6 +32,7 @@ const charCurrentElement = document.querySelector('#char-current');
 // 配置
 const CONFIG = {
     WS_ENDPOINT: '/ws',
+    AUTH_LOGIN_URL: '/api/auth/login',
     MESSAGE_TOPIC: '/topic/public',
     SEND_MESSAGE_DEST: '/app/chat.sendMessage',
     ADD_USER_DEST: '/app/chat.addUser',
@@ -37,7 +40,8 @@ const CONFIG = {
     MAX_USERNAME_LENGTH: 50,
     RECONNECT_DELAY: 3000,
     TOAST_DURATION: 3000,
-    STORAGE_KEY: 'spchat_username'
+    STORAGE_KEY_TOKEN: 'spchat_token',
+    STORAGE_KEY_USERNAME: 'spchat_username'
 };
 
 // ========================================
@@ -60,17 +64,43 @@ document.addEventListener('DOMContentLoaded', function() {
         }
     });
     
-    // 尝试自动恢复上次的用户名
+    // 尝试自动恢复上次的令牌和用户名
     tryAutoReconnect();
     
     console.log('SPChat 客户端初始化完成');
 });
 
 // ========================================
+// JWT 认证
+// ========================================
+
+/**
+ * 调用登录接口获取 JWT 令牌
+ *
+ * @param inputUsername 用户名
+ * @returns {Promise<string>} JWT 令牌
+ */
+async function authenticate(inputUsername) {
+    const response = await fetch(CONFIG.AUTH_LOGIN_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: inputUsername })
+    });
+
+    if (!response.ok) {
+        const errorData = await response.json().catch(() => ({}));
+        throw new Error(errorData.error || '认证失败');
+    }
+
+    const data = await response.json();
+    return data.token;
+}
+
+// ========================================
 // 用户名处理
 // ========================================
 
-function handleUsernameSubmit(event) {
+async function handleUsernameSubmit(event) {
     event.preventDefault();
     
     const inputUsername = usernameInput.value.trim();
@@ -86,22 +116,32 @@ function handleUsernameSubmit(event) {
         return;
     }
     
-    username = inputUsername;
-    currentUserElement.textContent = username;
-    
-    // 保存用户名到 localStorage（用于刷新后自动重连）
+    // 调用认证接口获取 JWT 令牌
     try {
-        localStorage.setItem(CONFIG.STORAGE_KEY, username);
-    } catch (e) {
-        console.warn('无法保存用户名到 localStorage:', e);
+        showConnecting(true);
+        authToken = await authenticate(inputUsername);
+        username = inputUsername;
+        currentUserElement.textContent = username;
+        
+        // 保存令牌和用户名到 localStorage
+        try {
+            localStorage.setItem(CONFIG.STORAGE_KEY_TOKEN, authToken);
+            localStorage.setItem(CONFIG.STORAGE_KEY_USERNAME, username);
+        } catch (e) {
+            console.warn('无法保存认证信息到 localStorage:', e);
+        }
+        
+        // 隐藏用户名页面，显示聊天页面
+        usernamePage.classList.add('hidden');
+        chatPage.classList.remove('hidden');
+        
+        // 连接 WebSocket（携带 JWT 令牌）
+        connect();
+    } catch (error) {
+        showConnecting(false);
+        console.error('认证失败:', error);
+        showToast('登录失败: ' + error.message, 'error');
     }
-    
-    // 隐藏用户名页面，显示聊天页面
-    usernamePage.classList.add('hidden');
-    chatPage.classList.remove('hidden');
-    
-    // 连接 WebSocket
-    connect();
 }
 
 // ========================================
@@ -114,11 +154,19 @@ function connect() {
         return;
     }
     
+    if (!authToken) {
+        console.error('缺少 JWT 令牌，无法连接');
+        showToast('认证信息缺失，请重新登录', 'error');
+        resetToLoginPage();
+        return;
+    }
+    
     console.log('正在连接到 WebSocket 服务器...');
     showConnecting(true);
     
     try {
-        const socket = new SockJS(CONFIG.WS_ENDPOINT);
+        // 在 SockJS URL 中附加 JWT 令牌参数（握手阶段验证）
+        const socket = new SockJS(CONFIG.WS_ENDPOINT + '?token=' + encodeURIComponent(authToken));
         stompClient = Stomp.over(socket);
         
         // 禁用调试日志（生产环境）
@@ -126,8 +174,13 @@ function connect() {
             console.log('[STOMP] ' + str);
         };
         
+        // 在 STOMP CONNECT 帧中携带 Authorization 头部（STOMP 阶段验证）
+        const headers = {
+            'Authorization': 'Bearer ' + authToken
+        };
+        
         stompClient.connect(
-            {},
+            headers,
             onConnected,
             onError
         );
@@ -169,6 +222,14 @@ function onError(error) {
     
     messageInput.disabled = true;
     messageForm.querySelector('.btn-send').disabled = true;
+    
+    // 如果是认证相关错误，清除令牌并返回登录页
+    if (error && (error.toString().includes('401') || error.toString().includes('Unauthorized'))) {
+        showToast('认证已过期，请重新登录', 'error');
+        clearAuthData();
+        resetToLoginPage();
+        return;
+    }
     
     showToast('连接断开，尝试重新连接...', 'error');
     
@@ -344,28 +405,43 @@ function scrollToBottom() {
 function handleLeave() {
     if (confirm('确定要离开聊天室吗？')) {
         disconnect();
-        chatPage.classList.add('hidden');
-        usernamePage.classList.remove('hidden');
+        clearAuthData();
+        resetToLoginPage();
         
         // 清空消息列表
         messageList.innerHTML = '';
         
-        // 清除保存的用户名
-        try {
-            localStorage.removeItem(CONFIG.STORAGE_KEY);
-        } catch (e) {
-            console.warn('无法清除保存的用户名:', e);
-        }
-        
         // 重置状态
-        username = null;
-        isConnected = false;
         messageInput.value = '';
-        usernameInput.value = '';
         updateCharCount();
         
         showToast('已离开聊天室', 'info');
     }
+}
+
+/**
+ * 清除认证数据
+ */
+function clearAuthData() {
+    authToken = null;
+    username = null;
+    isConnected = false;
+    
+    try {
+        localStorage.removeItem(CONFIG.STORAGE_KEY_TOKEN);
+        localStorage.removeItem(CONFIG.STORAGE_KEY_USERNAME);
+    } catch (e) {
+        console.warn('无法清除认证信息:', e);
+    }
+}
+
+/**
+ * 重置到登录页面
+ */
+function resetToLoginPage() {
+    chatPage.classList.add('hidden');
+    usernamePage.classList.remove('hidden');
+    usernameInput.value = '';
 }
 
 function showToast(message, type = 'info') {
@@ -389,30 +465,45 @@ function showToast(message, type = 'info') {
 
 /**
  * 尝试自动重新连接（用于页面刷新后恢复会话）
+ * 使用保存的 JWT 令牌验证身份
  */
-function tryAutoReconnect() {
+async function tryAutoReconnect() {
     try {
-        const savedUsername = localStorage.getItem(CONFIG.STORAGE_KEY);
+        const savedToken = localStorage.getItem(CONFIG.STORAGE_KEY_TOKEN);
+        const savedUsername = localStorage.getItem(CONFIG.STORAGE_KEY_USERNAME);
         
-        if (savedUsername && savedUsername.trim()) {
-            console.log('检测到上次的用户名，自动重新连接...');
+        if (savedToken && savedUsername && savedUsername.trim()) {
+            console.log('检测到保存的认证信息，验证令牌...');
             
-            // 恢复用户名
-            username = savedUsername;
-            usernameInput.value = savedUsername;
-            currentUserElement.textContent = savedUsername;
-            
-            // 切换到聊天页面
-            usernamePage.classList.add('hidden');
-            chatPage.classList.remove('hidden');
-            
-            // 连接 WebSocket
-            connect();
-            
-            showToast('欢迎回来！已自动重新连接', 'success');
+            // 先调用登录接口验证令牌是否仍然有效（重新签发）
+            try {
+                authToken = await authenticate(savedUsername);
+                username = savedUsername;
+                
+                // 更新保存的令牌
+                localStorage.setItem(CONFIG.STORAGE_KEY_TOKEN, authToken);
+                
+                usernameInput.value = savedUsername;
+                currentUserElement.textContent = savedUsername;
+                
+                // 切换到聊天页面
+                usernamePage.classList.add('hidden');
+                chatPage.classList.remove('hidden');
+                
+                // 连接 WebSocket
+                connect();
+                
+                showToast('欢迎回来！已自动重新连接', 'success');
+            } catch (authError) {
+                // 令牌过期或无效，清除旧数据并留在登录页
+                console.warn('保存的令牌已失效，需要重新登录:', authError.message);
+                clearAuthData();
+                showToast('登录已过期，请重新登录', 'info');
+            }
         }
     } catch (e) {
         console.warn('自动重连失败:', e);
+        clearAuthData();
     }
 }
 
@@ -472,7 +563,7 @@ document.addEventListener('visibilitychange', function() {
     } else {
         console.log('页面可见');
         // 如果页面重新可见且未连接，尝试重连
-        if (username && !isConnected) {
+        if (username && authToken && !isConnected) {
             connect();
         }
     }
