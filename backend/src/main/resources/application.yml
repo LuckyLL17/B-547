@@ -63,3 +63,13 @@ app:
   chat:
     max-message-length: 1000
     max-username-length: 50
+  # JWT 配置
+  jwt:
+    # JWT 签名密钥（生产环境请修改为强密钥）
+    secret: spchat-secret-key-2024-jwt-token-security-key-change-in-production
+    # Token 过期时间（毫秒），默认 24 小时
+    expiration: 86400000
+  # 认证配置
+  auth:
+    # 最小密码长度
+    min-password-length: 6

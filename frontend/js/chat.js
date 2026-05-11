@@ -1,6 +1,11 @@
 /**
  * SPChat 前端 JavaScript
- * 处理 WebSocket 连接、消息发送和接收
+ * 处理 JWT 认证、WebSocket 连接、消息发送和接收
+ * 
+ * 安全改进：
+ * 1. 用户需先登录获取 JWT Token 才能建立 WebSocket 连接
+ * 2. WebSocket 握手和 STOMP 连接时均需携带 Token
+ * 3. 服务端强制使用认证的用户名，防止身份伪造
  */
 
 'use strict';
@@ -11,6 +16,7 @@
 
 let stompClient = null;
 let username = null;
+let authToken = null;  // JWT Token
 let isConnected = false;
 
 // DOM 元素
@@ -19,6 +25,7 @@ const chatPage = document.querySelector('#chat-page');
 const usernameForm = document.querySelector('#username-form');
 const messageForm = document.querySelector('#message-form');
 const usernameInput = document.querySelector('#username-input');
+const passwordInput = document.querySelector('#password-input');
 const messageInput = document.querySelector('#message-input');
 const messageList = document.querySelector('#message-list');
 const connectingElement = document.querySelector('#connecting');
@@ -29,15 +36,18 @@ const charCurrentElement = document.querySelector('#char-current');
 
 // 配置
 const CONFIG = {
+    LOGIN_API: '/api/auth/login',
     WS_ENDPOINT: '/ws',
     MESSAGE_TOPIC: '/topic/public',
     SEND_MESSAGE_DEST: '/app/chat.sendMessage',
     ADD_USER_DEST: '/app/chat.addUser',
     MAX_MESSAGE_LENGTH: 1000,
     MAX_USERNAME_LENGTH: 50,
+    MIN_PASSWORD_LENGTH: 6,
     RECONNECT_DELAY: 3000,
     TOAST_DURATION: 3000,
-    STORAGE_KEY: 'spchat_username'
+    STORAGE_KEY: 'spchat_username',
+    TOKEN_STORAGE_KEY: 'spchat_token'  // Token 存储键名
 };
 
 // ========================================
@@ -45,7 +55,7 @@ const CONFIG = {
 // ========================================
 
 document.addEventListener('DOMContentLoaded', function() {
-    usernameForm.addEventListener('submit', handleUsernameSubmit);
+    usernameForm.addEventListener('submit', handleLoginSubmit);
     messageForm.addEventListener('submit', handleMessageSubmit);
     leaveBtnElement.addEventListener('click', handleLeave);
     messageInput.addEventListener('input', handleMessageInputChange);
@@ -60,20 +70,25 @@ document.addEventListener('DOMContentLoaded', function() {
         }
     });
     
-    // 尝试自动恢复上次的用户名
+    // 尝试自动恢复上次的会话（使用保存的 Token）
     tryAutoReconnect();
     
     console.log('SPChat 客户端初始化完成');
 });
 
 // ========================================
-// 用户名处理
+// JWT 认证相关
 // ========================================
 
-function handleUsernameSubmit(event) {
+/**
+ * 处理登录表单提交
+ * 先调用登录 API 获取 JWT Token，再建立 WebSocket 连接
+ */
+function handleLoginSubmit(event) {
     event.preventDefault();
     
     const inputUsername = usernameInput.value.trim();
+    const inputPassword = passwordInput.value.trim();
     
     // 验证用户名
     if (!inputUsername) {
@@ -86,31 +101,133 @@ function handleUsernameSubmit(event) {
         return;
     }
     
-    username = inputUsername;
-    currentUserElement.textContent = username;
-    
-    // 保存用户名到 localStorage（用于刷新后自动重连）
-    try {
-        localStorage.setItem(CONFIG.STORAGE_KEY, username);
-    } catch (e) {
-        console.warn('无法保存用户名到 localStorage:', e);
+    // 验证密码
+    if (!inputPassword) {
+        showToast('请输入密码', 'error');
+        return;
     }
     
-    // 隐藏用户名页面，显示聊天页面
-    usernamePage.classList.add('hidden');
-    chatPage.classList.remove('hidden');
+    if (inputPassword.length < CONFIG.MIN_PASSWORD_LENGTH) {
+        showToast(`密码长度不能少于 ${CONFIG.MIN_PASSWORD_LENGTH} 个字符`, 'error');
+        return;
+    }
     
-    // 连接 WebSocket
-    connect();
+    // 调用登录 API 获取 Token
+    login(inputUsername, inputPassword);
+}
+
+/**
+ * 调用登录 API 获取 JWT Token
+ * @param {string} username 用户名
+ * @param {string} password 密码
+ */
+function login(username, password) {
+    console.log('正在登录获取 Token...');
+    showConnecting(true);
+    
+    fetch(CONFIG.LOGIN_API, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+            username: username,
+            password: password
+        })
+    })
+    .then(response => response.json())
+    .then(data => {
+        if (data.success && data.token) {
+            // 登录成功，保存 Token 和用户名
+            authToken = data.token;
+            window.username = data.username || username;
+            
+            // 保存到 localStorage（用于刷新后自动重连）
+            saveAuthInfo(window.username, authToken);
+            
+            console.log('登录成功，获取到 Token');
+            
+            // 更新 UI
+            currentUserElement.textContent = window.username;
+            usernamePage.classList.add('hidden');
+            chatPage.classList.remove('hidden');
+            
+            // 建立 WebSocket 连接
+            connect();
+        } else {
+            showToast(data.error || '登录失败，请重试', 'error');
+            showConnecting(false);
+        }
+    })
+    .catch(error => {
+        console.error('登录请求失败:', error);
+        showToast('登录失败，请检查网络连接', 'error');
+        showConnecting(false);
+    });
+}
+
+/**
+ * 保存认证信息到 localStorage
+ */
+function saveAuthInfo(username, token) {
+    try {
+        localStorage.setItem(CONFIG.STORAGE_KEY, username);
+        localStorage.setItem(TOKEN_STORAGE_KEY, token);
+    } catch (e) {
+        console.warn('无法保存认证信息到 localStorage:', e);
+    }
+}
+
+/**
+ * 从 localStorage 清除认证信息
+ */
+function clearAuthInfo() {
+    try {
+        localStorage.removeItem(CONFIG.STORAGE_KEY);
+        localStorage.removeItem(TOKEN_STORAGE_KEY);
+    } catch (e) {
+        console.warn('无法清除认证信息:', e);
+    }
+}
+
+/**
+ * 从 localStorage 加载认证信息
+ */
+function loadAuthInfo() {
+    try {
+        const savedUsername = localStorage.getItem(CONFIG.STORAGE_KEY);
+        const savedToken = localStorage.getItem(TOKEN_STORAGE_KEY);
+        
+        if (savedUsername && savedToken) {
+            return {
+                username: savedUsername,
+                token: savedToken
+            };
+        }
+    } catch (e) {
+        console.warn('无法加载认证信息:', e);
+    }
+    return null;
 }
 
 // ========================================
 // WebSocket 连接
 // ========================================
 
+/**
+ * 建立 WebSocket 连接
+ * 连接时携带 JWT Token 进行身份认证
+ */
 function connect() {
     if (isConnected) {
         console.warn('WebSocket 已连接');
+        return;
+    }
+    
+    if (!authToken) {
+        console.error('未获取到认证 Token，无法建立连接');
+        showToast('未登录，请重新登录', 'error');
+        handleLeave();
         return;
     }
     
@@ -118,7 +235,11 @@ function connect() {
     showConnecting(true);
     
     try {
-        const socket = new SockJS(CONFIG.WS_ENDPOINT);
+        // 在 WebSocket URL 中添加 Token 参数（用于握手拦截器验证）
+        // 这是 SockJS 传递认证信息的标准方式之一
+        const wsUrl = `${CONFIG.WS_ENDPOINT}?token=${encodeURIComponent(authToken)}`;
+        
+        const socket = new SockJS(wsUrl);
         stompClient = Stomp.over(socket);
         
         // 禁用调试日志（生产环境）
@@ -126,8 +247,14 @@ function connect() {
             console.log('[STOMP] ' + str);
         };
         
+        // STOMP 连接头，包含 Token
+        const connectHeaders = {
+            'Authorization': `Bearer ${authToken}`,
+            'token': authToken
+        };
+        
         stompClient.connect(
-            {},
+            connectHeaders,
             onConnected,
             onError
         );
@@ -138,6 +265,9 @@ function connect() {
     }
 }
 
+/**
+ * WebSocket 连接成功回调
+ */
 function onConnected() {
     console.log('WebSocket 连接成功');
     isConnected = true;
@@ -147,6 +277,7 @@ function onConnected() {
     stompClient.subscribe(CONFIG.MESSAGE_TOPIC, onMessageReceived);
     
     // 发送加入消息
+    // 注意：用户名由服务端从 Token 中提取，客户端发送的用户名会被忽略
     const joinMessage = {
         sender: username,
         type: 'JOIN'
@@ -162,6 +293,9 @@ function onConnected() {
     showToast('已成功加入聊天室', 'success');
 }
 
+/**
+ * WebSocket 连接错误回调
+ */
 function onError(error) {
     console.error('WebSocket 错误:', error);
     isConnected = false;
@@ -170,17 +304,34 @@ function onError(error) {
     messageInput.disabled = true;
     messageForm.querySelector('.btn-send').disabled = true;
     
+    // 检查是否是认证错误
+    const errorStr = String(error);
+    if (errorStr.includes('Unauthorized') || 
+        errorStr.includes('认证') || 
+        errorStr.includes('Token') ||
+        errorStr.includes('token')) {
+        showToast('认证失效，请重新登录', 'error');
+        // Token 失效，清除保存的信息并返回登录页
+        setTimeout(() => {
+            handleLeave();
+        }, 1500);
+        return;
+    }
+    
     showToast('连接断开，尝试重新连接...', 'error');
     
     // 尝试重新连接
     setTimeout(() => {
-        if (!isConnected) {
+        if (!isConnected && authToken) {
             console.log('尝试重新连接...');
             connect();
         }
     }, CONFIG.RECONNECT_DELAY);
 }
 
+/**
+ * 断开 WebSocket 连接
+ */
 function disconnect() {
     if (stompClient !== null && isConnected) {
         stompClient.disconnect(() => {
@@ -194,6 +345,9 @@ function disconnect() {
 // 消息处理
 // ========================================
 
+/**
+ * 处理消息发送
+ */
 function handleMessageSubmit(event) {
     event.preventDefault();
     
@@ -215,6 +369,7 @@ function handleMessageSubmit(event) {
     }
     
     // 构造消息对象
+    // 注意：sender 由服务端强制使用认证的用户名，客户端发送的 sender 会被忽略
     const chatMessage = {
         sender: username,
         content: messageContent,
@@ -235,6 +390,9 @@ function handleMessageSubmit(event) {
     }
 }
 
+/**
+ * 处理接收到的消息
+ */
 function onMessageReceived(payload) {
     try {
         const message = JSON.parse(payload.body);
@@ -255,6 +413,9 @@ function onMessageReceived(payload) {
     }
 }
 
+/**
+ * 显示消息
+ */
 function displayMessage(message) {
     const messageElement = document.createElement('li');
     messageElement.classList.add('message-item');
@@ -341,8 +502,11 @@ function scrollToBottom() {
     messageArea.scrollTop = messageArea.scrollHeight;
 }
 
+/**
+ * 处理离开聊天室
+ */
 function handleLeave() {
-    if (confirm('确定要离开聊天室吗？')) {
+    if (chatPage.classList.contains('hidden') || confirm('确定要离开聊天室吗？')) {
         disconnect();
         chatPage.classList.add('hidden');
         usernamePage.classList.remove('hidden');
@@ -350,18 +514,16 @@ function handleLeave() {
         // 清空消息列表
         messageList.innerHTML = '';
         
-        // 清除保存的用户名
-        try {
-            localStorage.removeItem(CONFIG.STORAGE_KEY);
-        } catch (e) {
-            console.warn('无法清除保存的用户名:', e);
-        }
+        // 清除保存的认证信息
+        clearAuthInfo();
         
         // 重置状态
         username = null;
+        authToken = null;
         isConnected = false;
         messageInput.value = '';
         usernameInput.value = '';
+        passwordInput.value = '';
         updateCharCount();
         
         showToast('已离开聊天室', 'info');
@@ -389,30 +551,28 @@ function showToast(message, type = 'info') {
 
 /**
  * 尝试自动重新连接（用于页面刷新后恢复会话）
+ * 使用保存的 Token 自动恢复连接
  */
 function tryAutoReconnect() {
-    try {
-        const savedUsername = localStorage.getItem(CONFIG.STORAGE_KEY);
+    const authInfo = loadAuthInfo();
+    
+    if (authInfo && authInfo.username && authInfo.token) {
+        console.log('检测到保存的认证信息，尝试自动恢复...');
         
-        if (savedUsername && savedUsername.trim()) {
-            console.log('检测到上次的用户名，自动重新连接...');
-            
-            // 恢复用户名
-            username = savedUsername;
-            usernameInput.value = savedUsername;
-            currentUserElement.textContent = savedUsername;
-            
-            // 切换到聊天页面
-            usernamePage.classList.add('hidden');
-            chatPage.classList.remove('hidden');
-            
-            // 连接 WebSocket
-            connect();
-            
-            showToast('欢迎回来！已自动重新连接', 'success');
-        }
-    } catch (e) {
-        console.warn('自动重连失败:', e);
+        // 恢复认证信息
+        username = authInfo.username;
+        authToken = authInfo.token;
+        usernameInput.value = authInfo.username;
+        currentUserElement.textContent = authInfo.username;
+        
+        // 切换到聊天页面
+        usernamePage.classList.add('hidden');
+        chatPage.classList.remove('hidden');
+        
+        // 连接 WebSocket
+        connect();
+        
+        showToast('欢迎回来！已自动恢复连接', 'success');
     }
 }
 
@@ -472,7 +632,7 @@ document.addEventListener('visibilitychange', function() {
     } else {
         console.log('页面可见');
         // 如果页面重新可见且未连接，尝试重连
-        if (username && !isConnected) {
+        if (authToken && !isConnected) {
             connect();
         }
     }
